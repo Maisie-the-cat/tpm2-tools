@@ -31,21 +31,21 @@
 #include <errno.h>
 #include <string.h>
 
-#include <tss2/tss2_sys.h>
+#include <tss2/tss2_esys.h>
 
 #include "log.h"
 #include "files.h"
 #include "tpm2_hash.h"
 #include "tpm2_util.h"
 
-static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
+static bool tpm2_hash_common(   ESYS_CONTEXT        *ectx,
                                 TPMI_ALG_HASH       halg,
                                 TPMI_RH_HIERARCHY   hierarchy,
                                 FILE                *infilep,
                                 BYTE                *inbuffer,
                                 UINT16              inbuffer_len,
-                                TPM2B_DIGEST        *result,
-                                TPMT_TK_HASHCHECK   *validation)
+                                TPM2B_DIGEST        **result,
+                                TPMT_TK_HASHCHECK   **validation)
 {
     bool res, use_left, done;
     unsigned long left;
@@ -53,10 +53,6 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
     TSS2_RC rval;
     TPM2B_AUTH nullAuth = TPM2B_EMPTY_INIT;
     TPMI_DH_OBJECT sequenceHandle;
-    TSS2L_SYS_AUTH_COMMAND cmdAuthArray = { 1, { {  .sessionHandle = TPM2_RS_PW,
-                                                    .nonce = TPM2B_EMPTY_INIT,
-                                                    .hmac = TPM2B_EMPTY_INIT,
-                                                    .sessionAttributes = 0, }}};
     TPM2B_MAX_BUFFER buffer;
 
     /*  if we're using infilep, get file size */
@@ -84,16 +80,10 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
         }
 
         if (res) {
-            rval = TSS2_RETRY_EXP( Tss2_Sys_Hash(   sapi_context,
-                                                    NULL,
-                                                    &buffer,
-                                                    halg,
-                                                    hierarchy,
-                                                    result,
-                                                    validation,
-                                                    NULL));
+            rval = Esys_Hash(ectx, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+                        &buffer, halg, hierarchy, result, validation);
             if (rval != TSS2_RC_SUCCESS) {
-                LOG_PERR(Tss2_Sys_Hash, rval);
+                LOG_PERR(Esys_Hash, rval);
                 res = false;
             } else {
                 res = true;
@@ -106,17 +96,20 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
          * chunks to loop over, if possible. This way we can call Complete with
          * data.
          */
-        rval = TSS2_RETRY_EXP( Tss2_Sys_HashSequenceStart( sapi_context,
-                                                            NULL,
-                                                            &nullAuth,
-                                                            halg,
-                                                            &sequenceHandle,
-                                                            NULL) );
+        rval = Esys_HashSequenceStart(ectx,
+                    ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+                    &nullAuth, halg, &sequenceHandle);
         if (rval != TSS2_RC_SUCCESS) {
-            LOG_PERR(Tss2_Sys_HashSequenceStart, rval);
+            LOG_PERR(Esys_HashSequenceStart, rval);
             res = false;
         } else {
             res = true;
+        }
+
+        rval = Esys_TR_SetAuth(ectx, sequenceHandle, &nullAuth);
+        if (rval != TPM2_RC_SUCCESS) {
+            LOG_PERR(Esys_TR_SetAuth, rval);
+            res = false;
         }
 
         /* If we know the file size, we decrement the amount read and terminate
@@ -143,13 +136,11 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
             }
 
             if (res) {
-                rval = TSS2_RETRY_EXP( Tss2_Sys_SequenceUpdate( sapi_context,
-                                                                sequenceHandle,
-                                                                &cmdAuthArray,
-                                                                &buffer,
-                                                                NULL) );
+                rval = Esys_SequenceUpdate(ectx, sequenceHandle,
+                            ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE,
+                            &buffer);
                 if (rval != TPM2_RC_SUCCESS) {
-                    LOG_PERR(Tss2_Sys_SequenceUpdate, rval);
+                    LOG_PERR(Esys_SequenceUpdate, rval);
                     res = false;
                 } else {
                     if (use_left) {
@@ -182,16 +173,11 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
         }
 
         if (res) {
-            rval = TSS2_RETRY_EXP( Tss2_Sys_SequenceComplete( sapi_context,
-                                                                sequenceHandle,
-                                                                &cmdAuthArray,
-                                                                &buffer,
-                                                                hierarchy,
-                                                                result,
-                                                                validation,
-                                                                NULL) );
+            rval = Esys_SequenceComplete(ectx, sequenceHandle,
+                        ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE,
+                        &buffer, hierarchy, result, validation);
             if (rval != TSS2_RC_SUCCESS) {
-                LOG_PERR(Tss2_Sys_SequenceComplete, rval);
+                LOG_PERR(Eys_SequenceComplete, rval);
                 res = false;
             }
         }
@@ -199,15 +185,15 @@ static bool tpm2_hash_common(   TSS2_SYS_CONTEXT    *sapi_context,
     return res;
 }
 
-bool tpm2_hash_compute_data(TSS2_SYS_CONTEXT    *sapi_context,
+bool tpm2_hash_compute_data(ESYS_CONTEXT        *ectx,
                             TPMI_ALG_HASH       halg,
                             TPMI_RH_HIERARCHY   hierarchy,
                             BYTE                *buffer,
                             UINT16              length,
-                            TPM2B_DIGEST        *result,
-                            TPMT_TK_HASHCHECK   *validation)
+                            TPM2B_DIGEST        **result,
+                            TPMT_TK_HASHCHECK   **validation)
 {
-    return (!!buffer) && tpm2_hash_common( sapi_context,
+    return (!!buffer) && tpm2_hash_common( ectx,
                                             halg,
                                             hierarchy,
                                             NULL,
@@ -217,14 +203,14 @@ bool tpm2_hash_compute_data(TSS2_SYS_CONTEXT    *sapi_context,
                                             validation);
 }
 
-bool tpm2_hash_file(TSS2_SYS_CONTEXT    *sapi_context,
+bool tpm2_hash_file(ESYS_CONTEXT        *ectx,
                     TPMI_ALG_HASH       halg,
                     TPMI_RH_HIERARCHY   hierarchy,
                     FILE                *input,
-                    TPM2B_DIGEST        *result,
-                    TPMT_TK_HASHCHECK   *validation)
+                    TPM2B_DIGEST        **result,
+                    TPMT_TK_HASHCHECK   **validation)
 {
-    return (!!input) && tpm2_hash_common( sapi_context,
+    return (!!input) && tpm2_hash_common( ectx,
                                             halg,
                                             hierarchy,
                                             input,
