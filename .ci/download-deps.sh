@@ -41,7 +41,7 @@ function get_deps() {
 	echo "pwd build tss: `pwd`"
 	./bootstrap
 	./configure
-	make -j4
+	make -j$(nproc)
 	make install
 	popd
 	echo "pwd done tss: `pwd`"
@@ -52,7 +52,7 @@ function get_deps() {
 	echo "pwd build abrmd: `pwd`"
 	./bootstrap
 	./configure
-	make -j4
+	make -j$(nproc)
 	make install
 	popd
 	echo "pwd done abrmd: `pwd`"
